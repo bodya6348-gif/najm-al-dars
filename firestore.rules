@@ -1,0 +1,135 @@
+rules_version = '2';
+
+// قواعد حماية "نجم الدرس"
+// - كل طالب يقرأ ويعدّل بياناته فقط (الاسم، آخر دخول، الدروس المكتملة).
+// - المسؤول (من لديه مستند في admins) يدير المحتوى ويتابع الطلاب.
+// - لا أحد يستطيع منح نفسه صلاحية المسؤول.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isOwner() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function validName(n) {
+      return n is string && n.size() >= 3 && n.size() <= 60;
+    }
+
+    function validUsername(u) {
+      return u is string && u.matches('^[a-z][a-z0-9_]{2,19}$');
+    }
+
+    // يجب أن يطابق AppConfig.authEmailDomain في lib/config/app_config.dart
+    function emailMatchesUsername(u) {
+      return request.auth.token.email == u + '@users.najm-aldars.app';
+    }
+
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // ───────────── المسؤولون ─────────────
+    match /admins/{uid} {
+      allow get: if isSelf(uid) || isOwner();
+      allow list: if isOwner();
+
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['fullName', 'username', 'createdAt', 'createdBy'])
+        && request.resource.data.keys().hasAll(['fullName', 'username', 'createdAt', 'createdBy'])
+        && validName(request.resource.data.fullName)
+        && validUsername(request.resource.data.username)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if false;
+
+      // لا يمكن للمسؤول سحب صلاحيته بنفسه (حتى لا تبقى اللوحة بلا مسؤول).
+      allow delete: if isOwner() && request.auth.uid != uid;
+    }
+
+    // ───────────── الطلاب ─────────────
+    match /users/{uid} {
+      allow get: if isSelf(uid) || isOwner();
+      allow list: if isOwner();
+
+      allow create: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['fullName', 'username', 'role', 'completedLessons', 'createdAt', 'lastLoginAt'])
+        && request.resource.data.keys().hasAll(['fullName', 'username', 'role', 'completedLessons', 'createdAt', 'lastLoginAt'])
+        && validName(request.resource.data.fullName)
+        && validUsername(request.resource.data.username)
+        && emailMatchesUsername(request.resource.data.username)
+        && request.resource.data.role == 'student'
+        && request.resource.data.completedLessons is list
+        && request.resource.data.completedLessons.size() == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.lastLoginAt == request.time;
+
+      allow update: if isSelf(uid)
+        && changedKeys().hasOnly(['fullName', 'lastLoginAt', 'completedLessons'])
+        && validName(request.resource.data.fullName)
+        && request.resource.data.completedLessons is list
+        && request.resource.data.completedLessons.size() <= 5000
+        && (!changedKeys().hasAny(['lastLoginAt'])
+            || request.resource.data.lastLoginAt == request.time);
+
+      allow delete: if false;
+    }
+
+    // ───────────── الأقسام ─────────────
+    match /categories/{categoryId} {
+      allow read: if signedIn();
+
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['name', 'createdAt'])
+        && request.resource.data.keys().hasAll(['name', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if isOwner()
+        && changedKeys().hasOnly(['name'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 60;
+
+      allow delete: if isOwner();
+    }
+
+    // ───────────── الدروس ─────────────
+    function validLesson() {
+      let d = request.resource.data;
+      return d.title is string && d.title.size() >= 1 && d.title.size() <= 120
+        && d.content is string && d.content.size() >= 1 && d.content.size() <= 20000
+        && d.categoryId is string
+        && exists(/databases/$(database)/documents/categories/$(d.categoryId));
+    }
+
+    match /lessons/{lessonId} {
+      allow read: if signedIn();
+
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['title', 'content', 'categoryId', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['title', 'content', 'categoryId', 'createdAt', 'updatedAt'])
+        && validLesson()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isOwner()
+        && changedKeys().hasOnly(['title', 'content', 'categoryId', 'updatedAt'])
+        && validLesson()
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isOwner();
+    }
+  }
+}

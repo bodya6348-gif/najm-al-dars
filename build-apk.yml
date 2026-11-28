@@ -1,0 +1,66 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Write Firebase config from secret
+        env:
+          FIREBASE_CONFIG_JSON: ${{ secrets.FIREBASE_CONFIG_JSON }}
+        run: |
+          if [ -z "$FIREBASE_CONFIG_JSON" ]; then
+            echo "::error::أضف السر FIREBASE_CONFIG_JSON في إعدادات المستودع (راجع README)"
+            exit 1
+          fi
+          printf '%s' "$FIREBASE_CONFIG_JSON" > firebase_config.json
+
+      - name: Generate Android platform files
+        run: |
+          if [ ! -d android ]; then
+            flutter create . --platforms=android --org com.najmaldars --project-name najm_al_dars
+          fi
+          flutter pub get
+          dart run tool/configure_android.dart
+
+      - name: Generate launcher icons
+        run: dart run flutter_launcher_icons
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Test
+        run: flutter test
+
+      - name: Build release APK
+        run: flutter build apk --release --dart-define-from-file=firebase_config.json
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: najm-al-dars-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
